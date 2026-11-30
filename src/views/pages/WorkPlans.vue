@@ -195,7 +195,7 @@
 <script setup>
 import { getUsersApi } from '@/api/users';
 import { editWorkPlanApi, getWorkPlanApi } from '@/api/worksPlans.js'; //ROLES
-import { notifySuccess } from '@/config/notifications';
+import { notifySuccess, notifyError } from '@/config/notifications';
 import { storeAuth } from '@/store/auth';
 import { storeYear } from '@/store/year';
 import { useTaskPolling } from '@/composables/useTaskPolling';
@@ -250,24 +250,21 @@ async function getWorksPlan() {
         const response = await getWorkPlanApi(enterprise.value.value, yearStore.year);
         
         if (response.data && response.data.taskId) {
-            Notify.create({
+            const dismissProcessing = Notify.create({
                 message: 'Generando plan de trabajo...',
                 color: 'info',
                 position: 'bottom-right',
                 timeout: 0,
-                group: 'task-polling'
+                group: false
             });
 
-            startPolling(response.data.taskId, async (result) => {
+            startPolling(response.data.taskId, async () => {
+                dismissProcessing();
                 await getWorksPlan(); // Reload to get the generated plans
-                
-                // Dismiss progress notification
-                Notify.create({
-                    group: 'task-polling',
-                    timeout: 1
-                });
-                
                 notifySuccess({ message: 'Plan de trabajo generado correctamente.' });
+            }).catch((error) => {
+                dismissProcessing();
+                notifyError({ message: error?.message || 'Error al generar el plan de trabajo.' });
             });
             return;
         }

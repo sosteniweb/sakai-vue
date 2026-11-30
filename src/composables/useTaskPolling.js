@@ -1,9 +1,20 @@
-import { ref } from 'vue';
+import { ref, onUnmounted, getCurrentInstance } from 'vue';
 import { getTaskStatusApi } from '@/api/tasks';
+
+const DEFAULT_OPTIONS = { interval: 5000, maxRetries: 360 };
 
 /**
  * Composable to poll a task until it completes or fails.
- * @returns {Object} - Polling state and start function.
+ *
+ * Usage:
+ *   await startPolling(taskId)
+ *   await startPolling(taskId, { interval, maxRetries })
+ *   startPolling(taskId, onComplete)            // onComplete(result) on success
+ *   startPolling(taskId, onComplete, options)
+ *
+ * Polls sequentially (next request only after the previous one finishes),
+ * so requests never pile up.
+ * @returns {Object} - Polling state and start/stop functions.
  */
 export function useTaskPolling() {
     const isProcessing = ref(false);
@@ -12,47 +23,92 @@ export function useTaskPolling() {
     const taskError = ref(null);
     const progress = ref(0);
 
-    let pollInterval = null;
+    let timeoutId = null;
+    let stopped = false;
 
-    const startPolling = async (taskId, options = { interval: 10000, maxRetries: 100 }) => {
+    const clear = () => {
+        if (timeoutId) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+        }
+    };
+
+    const startPolling = (taskId, onCompleteOrOptions, maybeOptions) => {
+        const onComplete = typeof onCompleteOrOptions === 'function' ? onCompleteOrOptions : null;
+        const userOptions = onComplete ? maybeOptions : onCompleteOrOptions;
+        const options = { ...DEFAULT_OPTIONS, ...(userOptions || {}) };
+        const interval = Number(options.interval) > 0 ? Number(options.interval) : DEFAULT_OPTIONS.interval;
+        const maxRetries = Number(options.maxRetries) > 0 ? Number(options.maxRetries) : DEFAULT_OPTIONS.maxRetries;
+
+        // Cancel any previous polling from this instance
+        clear();
+        stopped = false;
+
         isProcessing.value = true;
         taskStatus.value = 'pending';
         taskResult.value = null;
         taskError.value = null;
         progress.value = 0;
 
+        let attempts = 0;
+
         return new Promise((resolve, reject) => {
-            pollInterval = setInterval(async () => {
+            const fail = (message) => {
+                clear();
+                taskError.value = message;
+                isProcessing.value = false;
+                reject(new Error(message));
+            };
+
+            const tick = async () => {
+                if (stopped) return;
+                attempts++;
+
                 try {
                     const task = await getTaskStatusApi(taskId);
-                    taskStatus.value = task.status;
-                    progress.value = task.progress || 0;
+                    if (stopped) return;
 
-                    if (task.status === 'completed') {
-                        clearInterval(pollInterval);
+                    taskStatus.value = task?.status;
+                    progress.value = task?.progress || 0;
+
+                    if (task?.status === 'completed') {
+                        clear();
                         taskResult.value = task.result;
                         isProcessing.value = false;
+                        if (onComplete) await onComplete(task.result);
                         resolve(task.result);
-                    } else if (task.status === 'failed') {
-                        clearInterval(pollInterval);
-                        taskError.value = task.error || 'Task failed';
-                        isProcessing.value = false;
-                        reject(new Error(task.error || 'Task failed'));
+                        return;
+                    }
+                    if (task?.status === 'failed') {
+                        fail(task.error || 'Task failed');
+                        return;
                     }
                 } catch (error) {
                     console.error('Polling error:', error);
-                    // We don't stop on single API error, might be network glitch
+                    // Single API error may be a network glitch; keep polling until maxRetries
                 }
-            }, options.interval);
+
+                if (attempts >= maxRetries) {
+                    fail('Tiempo de espera agotado procesando la tarea.');
+                    return;
+                }
+
+                timeoutId = setTimeout(tick, interval);
+            };
+
+            timeoutId = setTimeout(tick, interval);
         });
     };
 
     const stopPolling = () => {
-        if (pollInterval) {
-            clearInterval(pollInterval);
-            isProcessing.value = false;
-        }
+        stopped = true;
+        clear();
+        isProcessing.value = false;
     };
+
+    if (getCurrentInstance()) {
+        onUnmounted(stopPolling);
+    }
 
     return {
         isProcessing,

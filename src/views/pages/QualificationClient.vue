@@ -107,7 +107,7 @@
 
                                 <div class="col-5">
                                     <q-select
-                                        :disable="!norm"
+                                        disable
                                         v-model="requirement"
                                         :options="requirements"
                                         label="Requisito"
@@ -349,13 +349,37 @@ async function getQualifications() {
     }
 }
 
-function evaluateQualification() {
-    qualificationDialog.value = true;
+// Abre el diálogo desde el lápiz de la fila: el requisito y el sub-requisito
+// quedan fijos, y la evidencia se carga solo a ese sub-requisito.
+async function evaluateQualification(row) {
+    const inputId = String(row?.id || '');
+    if (!inputId) {
+        notifyError({ message: 'No se pudo identificar el requisito.' });
+        return;
+    }
+    try {
+        const { data } = await getRequirementsByNormApi(norm.value.value);
+        const groups = (data || []).flatMap((doc) => doc.requirements || []);
+        const group = groups.find((g) => (g.inputs || []).some((i) => String(i._id) === inputId));
+        if (!group) {
+            notifyError({ message: 'No se encontró el requisito seleccionado.' });
+            return;
+        }
+        requirement.value = { label: group.title || group.number || 'Requisito', value: group._id };
+        inputs.value = (group.inputs || []).filter((i) => String(i._id) === inputId).map((i) => ({ ...i, selected: true }));
+        files.value = [];
+        qualificationDialog.value = true;
+    } catch (error) {
+        console.error(error);
+        notifyError({ message: 'Error al cargar el requisito.' });
+    }
 }
 
 function hideDialog() {
     qualificationDialog.value = false;
     files.value = [];
+    requirement.value = null;
+    inputs.value = [];
 }
 
 function selectFile(event) {
@@ -409,16 +433,18 @@ async function uploadFileServer() {
         const response = await processRequirementsApi(formData);
 
         if (response.data && response.data.taskId) {
-            Notify.create({
+            const dismissProcessing = Notify.create({
                 message: 'Procesando archivos...',
                 color: 'info',
                 position: 'bottom-right',
                 timeout: 0,
-                group: 'task-polling'
+                group: false
             });
 
             startPolling(response.data.taskId, async (result) => {
-                if (result.errors && result.errors.length > 0) {
+                dismissProcessing();
+
+                if (result?.errors && result.errors.length > 0) {
                     result.errors.forEach((error) => {
                         notifyError({ message: error });
                     });
@@ -426,18 +452,15 @@ async function uploadFileServer() {
                     notifySuccess({ message: 'Requisitos procesados correctamente.' });
                 }
 
-                if (result.finished) {
+                if (result?.finished) {
                     notifySuccess({ message: 'Tu diagnóstico está listo para ser revisado.' });
                 }
 
                 await getQualifications();
                 hideDialog();
-                
-                // Dismiss progress notification
-                Notify.create({
-                    group: 'task-polling',
-                    timeout: 1
-                });
+            }).catch((error) => {
+                dismissProcessing();
+                notifyError({ message: error?.message || 'Error al procesar los requisitos.' });
             });
         } else {
             notifyError({ message: 'Error al iniciar el procesamiento.' });
