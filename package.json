@@ -21,6 +21,7 @@
         "primeicons": "^6.0.1",
         "primevue": "^4.0.0",
         "quasar": "^2.17.0",
+        "socket.io-client": "^4.8.4",
         "SOSTENIWEB-vue": "file:",
         "vue": "^3.4.34",
         "vue-router": "^4.4.0",

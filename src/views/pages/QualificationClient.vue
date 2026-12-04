@@ -247,7 +247,8 @@ import { getFileApi } from '@/api/files';
 import { getNormEnterpriseApi } from '@/api/norms';
 import { getRequirementsByNormApi } from '@/api/requirements';
 import { getQualificationsApi, processRequirementsApi } from '@/api/qualifications';
-import { useTaskPolling } from '@/composables/useTaskPolling';
+import { useTaskSocket } from '@/composables/useTaskSocket';
+import { getSocket } from '@/config/socket';
 import { notifyError, notifySuccess } from '@/config/notifications';
 import { storeAuth } from '@/store/auth';
 import { storeYear } from '@/store/year';
@@ -255,7 +256,7 @@ import { storeYear } from '@/store/year';
 const useStoreAuth = storeAuth();
 const yearStore = storeYear();
 
-const { isProcessing, taskStatus, taskResult, taskError, startPolling } = useTaskPolling();
+const { waitForTask } = useTaskSocket();
 
 // ---- estado ----
 let qualifications = ref([]);
@@ -430,26 +431,43 @@ async function uploadFileServer() {
         formData.append('inputs', JSON.stringify(inputs.value.filter((i) => i.selected).map((i) => i._id)));
         formData.append('year', year.value);
 
+        // Conectar el socket antes de enviar, para no perder el evento de resultado
+        getSocket();
+
+        const evaluatedIds = inputs.value.filter((i) => i.selected).map((i) => String(i._id));
         const response = await processRequirementsApi(formData);
 
         if (response.data && response.data.taskId) {
-            const dismissProcessing = Notify.create({
-                message: 'Procesando archivos...',
-                color: 'info',
+            hideDialog();
+            Notify.create({
+                message: 'Estamos evaluando tu evidencia. Pronto te notificaremos el resultado.',
+                color: 'yellow-7',
+                textColor: 'black',
+                icon: 'hourglass_top',
                 position: 'bottom-right',
-                timeout: 0,
+                timeout: 7000,
                 group: false
             });
 
-            startPolling(response.data.taskId, async (result) => {
-                dismissProcessing();
-
+            waitForTask(response.data.taskId, async (result) => {
                 if (result?.errors && result.errors.length > 0) {
                     result.errors.forEach((error) => {
                         notifyError({ message: error });
                     });
-                } else {
-                    notifySuccess({ message: 'Requisitos procesados correctamente.' });
+                }
+
+                // Resultado por sub-requisito evaluado
+                const evaluated = (result?.qualification?.inputRequirement || []).filter((i) => evaluatedIds.includes(String(i.id)));
+                evaluated.forEach((i) => {
+                    const label = i.indicator ? `${i.indicator} ${i.description}` : i.description;
+                    if (parseFloat(i.cumple) > 0) {
+                        notifySuccess({ message: `Evidencia aceptada: ${label}` });
+                    } else {
+                        notifyError({ message: `Evidencia no aceptada: ${label}` });
+                    }
+                });
+                if (!evaluated.length && !(result?.errors && result.errors.length)) {
+                    notifySuccess({ message: 'Evaluación finalizada.' });
                 }
 
                 if (result?.finished) {
@@ -457,10 +475,8 @@ async function uploadFileServer() {
                 }
 
                 await getQualifications();
-                hideDialog();
             }).catch((error) => {
-                dismissProcessing();
-                notifyError({ message: error?.message || 'Error al procesar los requisitos.' });
+                notifyError({ message: error?.message || 'Error al evaluar la evidencia.' });
             });
         } else {
             notifyError({ message: 'Error al iniciar el procesamiento.' });
